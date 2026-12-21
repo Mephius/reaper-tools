@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<index version="1" name="KyleReese" commit="cdeb0588a5c59b8b529b5fc4a165fc27f4311b6d">
+  <category name="Rig Scenes">
+    <reapack name="rig_scenes_engine.lua" type="script" desc="Rig Scenes: scene switcher for multi-track rigs">
+      <metadata>
+        <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}{\f1 \fmodern Courier;}}
+{\colortbl;\red255\green0\blue0;\red0\green0\blue255;}
+\widowctrl\hyphauto
+
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel0 \b \fs36 Rig Scenes\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 Switch between up to 8 scenes across a whole multi-track rig: a folder track and every track inside it. A scene stores the parameters and on/off state of every plugin in the rig, plus each track's volume and mute.\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 Setup:\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 1.\tx360\tab Put the "Rig Scenes" JSFX directly in the FX chain of the rig's folder (parent) track.\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 2.\tx360\tab Run the action "rig_scenes_engine.lua". It is a background script that does the switching; run it again to stop it.\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 3.\tx360\tab Dial in a sound and click SAVE in the plugin to store it in the active scene. Click a scene to switch to it; right-click a scene to save into it, rename it or clear it.\sa180\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 The Scene parameter can be automated or MIDI-learned, e.g. for a footswitch. Scenes are stored on the rig's track, so they travel with duplicated tracks and track templates. Full guide: https://github.com/Mephius/reaper-tools/tree/main/Rig%20Scenes\par}
+}
+]]></description>
+        <link rel="website">https://github.com/Mephius/reaper-tools/tree/main/Rig%20Scenes</link>
+      </metadata>
+      <version name="1.0.0" author="Max Baryshnikov" time="2026-12-21T09:53:32Z">
+        <changelog><![CDATA[Initial release.]]></changelog>
+        <source main="main">https://github.com/Mephius/reaper-tools/raw/cdeb0588a5c59b8b529b5fc4a165fc27f4311b6d/Rig%20Scenes/rig_scenes_engine.lua</source>
+        <source type="effect" file="rig_scenes.jsfx">https://github.com/Mephius/reaper-tools/raw/cdeb0588a5c59b8b529b5fc4a165fc27f4311b6d/Rig%20Scenes/rig_scenes.jsfx</source>
+      </version>
+    </reapack>
+  </category>
+  <metadata>
+    <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}{\f1 \fmodern Courier;}}
+{\colortbl;\red255\green0\blue0;\red0\green0\blue255;}
+\widowctrl\hyphauto
+
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel0 \b \fs36 KyleReese REAPER tools\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 Scripts and effects for {\field{\*\fldinst{HYPERLINK "https://www.reaper.fm/"}}{\fldrslt{\ul
+REAPER
+}}}
+ by Max Baryshnikov (KyleReese).\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 | Tool | What it does | | --- | --- | | {\field{\*\fldinst{HYPERLINK "Rig%20Scenes/"}}{\fldrslt{\ul
+Rig Scenes
+}}}
+ | Switch between up to 8 scenes across a whole multi-track rig (a folder track and every track inside it): plugin parameters, plugin on/off, track volume and mute. |\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel1 \b \fs32 Install with ReaPack\par}
+{\pard \ql \f0 \sa180 \li360 \fi-360 1.\tx360\tab Install {\field{\*\fldinst{HYPERLINK "https://reapack.com/"}}{\fldrslt{\ul
+ReaPack
+}}}
+ if you don't have it.\par}
+{\pard \ql \f0 \sa180 \li360 \fi-360 2.\tx360\tab In REAPER, choose {\b Extensions > ReaPack > Import repositories...} and paste:\par}
+{\pard \ql \f0 \sa180 \li360 \fi0 \f1 https://github.com/Mephius/reaper-tools/raw/main/index.xml\par}
+{\pard \ql \f0 \sa180 \li360 \fi-360 3.\tx360\tab Choose {\b Extensions > ReaPack > Browse packages}, find the tool, and install it.\sa180\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 ReaPack also keeps the tools up to date.\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel1 \b \fs32 Manual install\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 Each tool's page says which files go where. In short: scripts ({\f1 .lua}) go in REAPER's {\f1 Scripts} folder and are loaded with {\b Actions > Show action list > New action > Load ReaScript}; effects ({\f1 .jsfx}) go in REAPER's {\f1 Effects} folder. {\b Options > Show REAPER resource path} opens the folder that holds both.\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel1 \b \fs32 License\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 {\field{\*\fldinst{HYPERLINK "LICENSE"}}{\fldrslt{\ul
+MIT
+}}}
+\par}
+}
+]]></description>
+  </metadata>
+</index>
