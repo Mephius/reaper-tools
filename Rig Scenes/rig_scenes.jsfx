@@ -1,6 +1,6 @@
 desc: Rig Scenes - scene switcher for multi-track rigs
+noindex: true
 //tags: utility scene snapshot
-// @noindex
 //
 // Part of the Rig Scenes package; ReaPack installs it together with
 // rig_scenes_engine.lua.

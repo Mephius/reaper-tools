@@ -2,9 +2,7 @@
 
 Scripts and effects for [REAPER](https://www.reaper.fm/) by Max Baryshnikov (KyleReese).
 
-| Tool | What it does |
-| --- | --- |
-| [Rig Scenes](Rig%20Scenes/) | Switch between up to 8 scenes across a whole multi-track rig (a folder track and every track inside it): plugin parameters, plugin on/off, track volume and mute. |
+- [Rig Scenes](https://github.com/Mephius/reaper-tools/tree/main/Rig%20Scenes): switch between up to 8 scenes across a whole multi-track rig (a folder track and every track inside it): plugin parameters, plugin on/off, track volume and mute.
 
 ## Install with ReaPack
 
