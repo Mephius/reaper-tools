@@ -1,0 +1,329 @@
+desc: Rig Scenes - scene switcher for multi-track rigs
+//tags: utility scene snapshot
+// @noindex
+//
+// Part of the Rig Scenes package; ReaPack installs it together with
+// rig_scenes_engine.lua.
+//
+// Copyright (c) 2026 Max Baryshnikov
+// SPDX-License-Identifier: MIT (see LICENSE in the repository)
+//
+// Put this on the parent (folder) track of a rig, directly in its FX chain.
+// A scene stores the parameters and on/off state of every FX - plus track
+// volume and mute - on this track and on all tracks inside its folder.
+// Several rigs per project are fine, each with its own Rig Scenes; rigs must
+// not overlap (no Rig Scenes inside another one's folder).
+//
+// Needs the companion script rig_scenes_engine.lua to be running in REAPER
+// (run its action once per session). It does the actual recall/store; JSFX
+// cannot reach plugins on other tracks. While the engine is off or cannot use
+// this plugin, the controls are disabled and the header says why.
+//
+//   Left-click a scene ...... switch to it
+//   SAVE .................... store the current sound into the active scene
+//   Right-click a scene ..... save the current sound into it / rename / clear
+//
+// The Scene slider (1-8) can be automated or MIDI-learned (footswitch).
+// The two hidden sliders are managed by the engine: leave them alone.
+//
+// Renamed scenes are stored on the rig's track; scene_names below are only the
+// defaults for scenes that were never renamed (comma separated, no "|").
+// The plugin passes audio through untouched.
+
+slider1:scene=0<0,7,1{1,2,3,4,5,6,7,8}>Scene
+slider2:slot=0<0,64,1>-Instance slot (set by the engine)
+slider3:key=0<0,16777215,1>-Instance key (set by the engine)
+
+options:gmem=RigScenes
+
+@init
+ext_noinit = 1;
+scene_names = "Rhythm,Lead,Crunch,Clean,Ambient,Scene 6,Scene 7,Scene 8";
+NSCENES = 8;
+NAME_LEN = 32;     // bytes per name in gmem, including the terminating 0
+S_DEFAULT = 16;    // string slots 16..23 hold default names, 0..7 the displayed ones
+
+// gmem layout, shared with rig_scenes_engine.lua. Global part:
+G_REQ_SEQ    = 0;  // JSFX -> engine: bumped on every request
+G_REQ_SCN    = 1;  // JSFX -> engine: scene the request targets
+G_HEARTBEAT  = 2;  // engine -> JSFX: increments every engine cycle
+G_ACK_SEQ    = 3;  // engine -> JSFX: last request handled
+G_REQ_OP     = 4;  // JSFX -> engine: 1 = save, 2 = clear, 3 = rename
+G_REQ_SLOT   = 5;  // JSFX -> engine: slot of the requesting plugin
+G_BUSY       = 6;  // engine -> JSFX: 1 while a modal dialog pauses the engine
+G_REQ_KEY    = 7;  // JSFX -> engine: key of the requesting plugin
+G_ACK_RESULT = 8;  // engine -> JSFX: 1 = done, 0 = nothing changed, -1 = rejected
+G_ENGINE_ID  = 9;  // engine only: the newest engine instance wins
+G_REQ_STR    = 50; // JSFX -> engine: current name of the scene being renamed
+// one block per Rig Scenes at SLOT_BASE + slot * SLOT_SIZE (engine -> JSFX):
+SLOT_BASE = 1000; SLOT_SIZE = 512;
+S_KEY         = 0;   // key of the plugin that owns the block
+S_STATUS      = 1;   // ST_* below
+S_NAMES_VER   = 2;   // bumped whenever names / data flags change
+S_HAS_DATA    = 10;  // [10 + n] = 1 when scene n holds data
+S_REP_SCENE   = 20;  // scene of the last recall, and what it could not restore:
+S_REP_GONE    = 21;  //   saved tracks / plugins that no longer exist
+S_REP_NEW     = 22;  //   plugins added after the scene was saved (left as they are)
+S_REP_CHANGED = 23;  //   plugins whose parameter list changed (only on/off restored)
+S_LOADED      = 24;  // scene whose sound the rig holds (-1 = not known yet)
+S_NAMES       = 100; // [100 + n*32 ...] custom name of scene n, empty = default
+
+ST_DETACHED = 0; ST_OK = 1; ST_NESTED = 2; ST_PAUSED = 3; ST_ERROR = 4; ST_HOLD = 5;
+OP_SAVE = 1; OP_CLEAR = 2; OP_RENAME = 3;
+
+// split scene_names into the default-name slots
+len = strlen(scene_names);
+i = 0; n = 0; start = 0;
+loop(len + 1,
+  (i == len || str_getchar(scene_names, i) == ',') ? (
+    n < NSCENES ? strcpy_substr(S_DEFAULT + n, scene_names, start, i - start);
+    n += 1;
+    start = i + 1;
+  );
+  i += 1;
+);
+
+gfx_ext_retina = 1;
+gfx_clear = 0x1c1c1c;
+last_lmb = 0; last_rmb = 0;
+last_hb = gmem[G_HEARTBEAT]; stale = 45; // treated as off until the heartbeat moves
+names_ver = -1; names_from = -1;
+my_seq = -1; shown_seq = -1;
+flash = 0; last_op = 0; last_res = 0;
+
+// custom names from the block at base b, or the defaults (b < 0)
+function load_names(b) local(s, k, nlen, done, base) (
+  s = 0;
+  loop(NSCENES,
+    nlen = 0;
+    b >= 0 ? (
+      base = b + S_NAMES + s * NAME_LEN;
+      done = 0;
+      loop(NAME_LEN - 1,
+        !done ? (gmem[base + nlen] > 0 ? (nlen += 1) : (done = 1));
+      );
+    );
+    nlen > 0 ? (
+      strcpy(s, "");
+      str_setlen(s, nlen);
+      k = 0;
+      loop(nlen, str_setchar(s, k, gmem[base + k], 'cu'); k += 1);
+    ) : (
+      strcpy(s, S_DEFAULT + s);
+    );
+    s += 1;
+  );
+);
+
+function send_name(s) local(k, nlen) (
+  nlen = min(strlen(s), NAME_LEN - 1);
+  k = 0;
+  loop(nlen, gmem[G_REQ_STR + k] = str_getchar(s, k, 'cu'); k += 1);
+  gmem[G_REQ_STR + nlen] = 0;
+);
+
+function request(op, s) (
+  gmem[G_REQ_SCN] = s;
+  gmem[G_REQ_OP] = op;
+  gmem[G_REQ_SLOT] = slot;
+  gmem[G_REQ_KEY] = key;
+  gmem[G_REQ_SEQ] = gmem[G_REQ_SEQ] + 1; // written last: the engine acts on this
+  my_seq = gmem[G_REQ_SEQ];
+  last_op = op;
+);
+
+function set_scene(s) (
+  scene = s;
+  slider_automate(1);    // mask bit 0 = slider1
+  slider_automate(1, 1); // end the touch, so touch-mode automation is not left open
+);
+
+function inside(x, y, w, h) (
+  mouse_x >= x && mouse_x < x + w && mouse_y >= y && mouse_y < y + h;
+);
+
+@gfx 480 200
+sc = max(gfx_ext_retina, 1);
+compact = gfx_h < 120 * sc; // e.g. embedded in the TCP/MCP: buttons only
+
+// engine state
+hb = gmem[G_HEARTBEAT];
+hb != last_hb ? (last_hb = hb; stale = 0) : (stale += 1);
+busy = gmem[G_BUSY] > 0;
+alive = busy || stale < 45;
+B = SLOT_BASE + slot * SLOT_SIZE;
+registered = alive && slot >= 1 && key > 0 && gmem[B + S_KEY] == key; // this block is ours
+status = registered ? gmem[B + S_STATUS] : -1;
+attached = status == ST_OK || status == ST_PAUSED;
+pending = gmem[G_REQ_SEQ] != gmem[G_ACK_SEQ];
+can_request = attached && !busy && !pending;
+cur = min(max(floor(scene + 0.5), 0), NSCENES - 1);
+// recall paused with the slider moved: the sound is still another scene's,
+// so saving it into the scene the slider shows would overwrite that scene
+loaded = registered ? gmem[B + S_LOADED] : -1;
+save_blocked = status == ST_PAUSED && loaded >= 0 && loaded != cur;
+can_save = can_request && !save_blocked;
+
+// names: from our block, or the defaults while not registered
+registered ? (
+  (names_from != B || gmem[B + S_NAMES_VER] != names_ver) ? (
+    names_from = B; names_ver = gmem[B + S_NAMES_VER]; load_names(B);
+  );
+) : (
+  names_from != -2 ? (names_from = -2; names_ver = -1; load_names(-1));
+);
+
+// result of our own last request
+my_seq >= 0 && gmem[G_ACK_SEQ] == my_seq && my_seq != shown_seq ? (
+  shown_seq = my_seq;
+  last_res = gmem[G_ACK_RESULT];
+  last_res != 0 ? (flash = 45);
+);
+flash > 0 ? (flash -= 1);
+
+lmb = mouse_cap & 1;
+rmb = mouse_cap & 2;
+lclick = lmb && !last_lmb;
+rclick = rmb && !last_rmb;
+used = 0; // one click acts on one control only
+
+// layout
+pad = (compact ? 3 : 8) * sc;
+head_h = compact ? 0 : 24 * sc;
+foot_h = compact ? 0 : 44 * sc;
+rows = compact && gfx_h < 60 * sc ? 1 : 2;
+cols = NSCENES / rows;
+bw = max((gfx_w - pad * (cols + 1)) / cols, 1);
+bh = max((gfx_h - head_h - foot_h - pad * (rows + 1)) / rows, 1);
+gfx_setfont(1, "Arial", compact ? max(min(15 * sc, bh * 0.5), 6) : 15 * sc, 'b');
+gfx_setfont(2, "Arial", 12 * sc);
+
+// header
+!compact ? (
+  gfx_setfont(2);
+  gfx_set(0.6, 0.6, 0.6);
+  gfx_x = pad; gfx_y = pad * 0.75;
+  gfx_drawstr("RIG SCENES");
+
+  !alive ? (
+    gfx_set(1, 0.35, 0.3); strcpy(#hdr, "ENGINE OFF - run the action rig_scenes_engine.lua");
+  ) : busy ? (
+    gfx_set(0.95, 0.8, 0.3); strcpy(#hdr, "waiting for rename dialog");
+  ) : !registered ? (
+    gfx_set(1, 0.35, 0.3); strcpy(#hdr, "not registered - keep it directly in a track FX chain");
+  ) : status == ST_ERROR ? (
+    gfx_set(1, 0.35, 0.3); strcpy(#hdr, "ENGINE ERROR - see ReaScript console");
+  ) : status == ST_NESTED ? (
+    gfx_set(1, 0.35, 0.3); strcpy(#hdr, "rigs overlap: another Rig Scenes in this folder - keep one");
+  ) : status == ST_HOLD ? (
+    gfx_set(0.95, 0.8, 0.3); strcpy(#hdr, "on hold after undo - redo, or make any edit, to continue");
+  ) : status == ST_PAUSED ? (
+    gfx_set(0.95, 0.8, 0.3); strcpy(#hdr, "automation write mode on - recall paused");
+  ) : status == ST_OK ? (
+    gfx_set(0.35, 0.85, 0.45); strcpy(#hdr, "engine running");
+  ) : (
+    gfx_set(1, 0.35, 0.3); strcpy(#hdr, "engine can't use this plugin - put it in a track FX chain");
+  );
+  gfx_x = 0; gfx_y = pad * 0.75;
+  gfx_drawstr(#hdr, 2, gfx_w - pad, head_h);
+);
+
+// scene buttons
+do_menu = 0;
+i = 0;
+loop(NSCENES,
+  bx = pad + (i % cols) * (bw + pad);
+  by = head_h + pad + floor(i / cols) * (bh + pad);
+  hover = attached && inside(bx, by, bw, bh); // no hover, no clicks unless the engine is attached
+  has = registered && gmem[B + S_HAS_DATA + i] > 0;
+  active = i == cur;
+
+  !attached ? (active ? gfx_set(0.38, 0.28, 0.22) : gfx_set(0.17, 0.17, 0.19))
+            : active ? gfx_set(0.85, 0.45, 0.1) : hover ? gfx_set(0.32, 0.32, 0.35) : gfx_set(0.22, 0.22, 0.25);
+  gfx_rect(bx, by, bw, bh);
+
+  // slot number (what automation / MIDI learn shows)
+  !compact ? (
+    gfx_setfont(2);
+    attached && active ? gfx_set(1, 0.85, 0.7) : gfx_set(0.45, 0.45, 0.45);
+    gfx_x = bx + 5 * sc; gfx_y = by + 4 * sc;
+    gfx_printf("%d", i + 1);
+  );
+
+  gfx_setfont(1);
+  !attached ? gfx_set(0.5, 0.5, 0.5) : active ? gfx_set(1, 1, 1) : gfx_set(0.88, 0.88, 0.88);
+  gfx_x = bx; gfx_y = by;
+  gfx_drawstr(i, 1 | 4, bx + bw, by + bh);
+
+  has ? (
+    attached ? gfx_set(0.35, 0.9, 0.45) : gfx_set(0.4, 0.45, 0.4);
+    gfx_circle(bx + bw - 6 * sc, by + 6 * sc, 2.5 * sc, 1);
+  ) : !compact && registered ? (
+    gfx_setfont(2);
+    gfx_set(0.55, 0.55, 0.55);
+    gfx_x = bx; gfx_y = by + bh - 16 * sc;
+    gfx_drawstr("empty", 1, bx + bw, by + bh);
+  );
+
+  !used && hover && lclick ? (used = 1; set_scene(i));
+  !used && hover && rclick && can_request ? (used = 1; do_menu = 1; menu_scene = i);
+  i += 1;
+);
+
+// compact mode has no header: mark a problem with a red line
+compact && !attached ? (
+  gfx_set(1, 0.35, 0.3);
+  gfx_rect(0, 0, gfx_w, max(2 * sc, 1));
+);
+
+// SAVE button + status line
+!compact ? (
+  sx = pad; sy = gfx_h - foot_h + pad * 0.5;
+  sw = min(180 * sc, gfx_w * 0.45); sh = foot_h - pad * 1.5;
+  shover = can_save && inside(sx, sy, sw, sh);
+  can_save ? (shover ? gfx_set(0.25, 0.55, 0.85) : gfx_set(0.2, 0.42, 0.68)) : gfx_set(0.25, 0.25, 0.25);
+  gfx_rect(sx, sy, sw, sh);
+  gfx_setfont(1);
+  can_save ? gfx_set(1, 1, 1) : gfx_set(0.5, 0.5, 0.5);
+  sprintf(#lbl, "SAVE to %s", cur);
+  gfx_x = sx; gfx_y = sy;
+  gfx_drawstr(#lbl, 1 | 4, sx + sw, sy + sh);
+  !used && shover && lclick ? (used = 1; request(OP_SAVE, cur));
+
+  gfx_setfont(2);
+  flash > 0 ? (
+    last_res < 0 ? (
+      gfx_set(1, 0.35, 0.3); strcpy(#msg, "Failed - engine could not use this plugin");
+    ) : (
+      gfx_set(0.35, 0.9, 0.45);
+      strcpy(#msg, last_op == OP_CLEAR ? "Scene cleared" : last_op == OP_RENAME ? "Renamed" : "Saved");
+    );
+  ) : save_blocked ? (
+    gfx_set(0.95, 0.8, 0.3); sprintf(#msg, "paused: the sound is still \"%s\"", loaded);
+  ) : attached && gmem[B + S_REP_SCENE] == cur && gmem[B + S_REP_GONE] + gmem[B + S_REP_NEW] + gmem[B + S_REP_CHANGED] > 0 ? (
+    gfx_set(0.95, 0.8, 0.3);
+    sprintf(#msg, "partial recall (%d gone, %d new, %d changed) - re-save",
+      gmem[B + S_REP_GONE], gmem[B + S_REP_NEW], gmem[B + S_REP_CHANGED]);
+  ) : attached ? (
+    gfx_set(0.55, 0.55, 0.55); strcpy(#msg, "click: switch   right-click: save / rename / clear");
+  ) : (
+    gfx_set(0.55, 0.55, 0.55); strcpy(#msg, "controls disabled - see message above");
+  );
+  gfx_x = sx + sw + pad; gfx_y = sy;
+  gfx_drawstr(#msg, 4, gfx_w - pad, sy + sh);
+);
+
+// right-click menu (blocking, so run it after drawing)
+do_menu ? (
+  has = gmem[B + S_HAS_DATA + menu_scene] > 0;
+  sprintf(#menu, "%sSave current sound into \"%s\"|Rename \"%s\"...|%sClear \"%s\"",
+    (save_blocked && menu_scene == cur) ? "#" : "", menu_scene, menu_scene, has ? "" : "#", menu_scene);
+  gfx_x = mouse_x; gfx_y = mouse_y;
+  r = gfx_showmenu(#menu);
+  r == 1 ? request(OP_SAVE, menu_scene);
+  r == 2 ? (send_name(menu_scene); request(OP_RENAME, menu_scene));
+  r == 3 ? request(OP_CLEAR, menu_scene);
+);
+
+last_lmb = lmb;
+last_rmb = rmb;
