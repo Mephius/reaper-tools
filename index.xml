@@ -35,10 +35,10 @@
 REAPER
 }}}
  by Max Baryshnikov (KyleReese).\par}
-{\pard \ql \f0 \sa180 \li0 \fi0 | Tool | What it does | | --- | --- | | {\field{\*\fldinst{HYPERLINK "Rig%20Scenes/"}}{\fldrslt{\ul
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab {\field{\*\fldinst{HYPERLINK "https://github.com/Mephius/reaper-tools/tree/main/Rig%20Scenes"}}{\fldrslt{\ul
 Rig Scenes
 }}}
- | Switch between up to 8 scenes across a whole multi-track rig (a folder track and every track inside it): plugin parameters, plugin on/off, track volume and mute. |\par}
+: switch between up to 8 scenes across a whole multi-track rig (a folder track and every track inside it): plugin parameters, plugin on/off, track volume and mute.\sa180\par}
 {\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel1 \b \fs32 Install with ReaPack\par}
 {\pard \ql \f0 \sa180 \li360 \fi-360 1.\tx360\tab Install {\field{\*\fldinst{HYPERLINK "https://reapack.com/"}}{\fldrslt{\ul
 ReaPack
