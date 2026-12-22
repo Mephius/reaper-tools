@@ -69,7 +69,7 @@ chunk_reads = 0
 reaper = {
   gmem_attach = function() end,
   gmem_read = function(i) return gmem[i] or 0 end,
-  gmem_write = function(i, v) gmem[i] = v end,
+  gmem_write = function(i, v) assert(type(v) == "number", "number expected"); gmem[i] = v end,
   time_precise = function() return clock end,
   EnumProjects = function() return P, proj.fn or "" end,
   GetProjectStateChangeCount = function() return cc end,
@@ -149,6 +149,7 @@ reaper = {
   end,
   Undo_BeginBlock2 = function() undo_open = snapshot_pext() end,
   Undo_CanRedo2 = function() return redo_desc end,
+  Undo_CanUndo2 = function() return undo_stack[#undo_stack] and undo_stack[#undo_stack].label end,
   Undo_EndBlock2 = function(_, label, flags)
     undo_stack[#undo_stack + 1] = { label = label, flags = flags, before = undo_open }
     undo_open = nil
@@ -410,6 +411,117 @@ check(stored(rig, "active") == "1", "active scene as undo restored it")
 set_scene(0); step()
 check(math.abs(amp.fx[1].params[1] - 0.66) > 1e-9, "click on another scene recalls it")
 check(#undo_stack == n5 and undo_stack[#undo_stack].label:find("^Rig Scenes: recall scene 1") ~= nil, "as one undo point")
+
+---------------------------------------------------------------------------
+-- footswitches: "Go to scene N" parameters (3..10)
+do
+  local go = mkfx("RigScenes/rig_scenes.jsfx", 11)
+  for p = 4, 11 do go.params[p] = 0 end
+  -- an older JSFX has REAPER's bypass/wet/delta where the first ones would be
+  local before = #undo_stack
+  local old_scene = ctrl.params[1]
+  ctrl.params[5] = 0; step(); ctrl.params[5] = 1; step(2)
+  check(ctrl.params[1] == old_scene and #undo_stack == before, "wet of an older JSFX is not a footswitch")
+
+  -- update the plugin in place, one pressed parameter already in the project
+  ctrl.n = go.n
+  for p = 4, go.n do ctrl.params[p] = go.params[p] end
+  ctrl.params[5] = 1
+  step(3)
+  check(ctrl.params[1] == old_scene and #undo_stack == before, "a parameter that is already 1 is not a press")
+  ctrl.params[5] = 0; step()
+
+  local function press(n) ctrl.params[3 + n] = 1 end
+  local function release_btn(n) ctrl.params[3 + n] = 0 end
+  set_scene(0); step()
+  local u = #undo_stack
+  press(2); step()
+  check(ctrl.params[1] == 1 and stored(rig, "active") == "1", "press switches to its scene")
+  check(#undo_stack == u + 1 and undo_stack[#undo_stack].label:find("recall scene 2", 1, true) ~= nil, "a press is one undo point")
+  check(ctrl.params[5] == 0, "the pressed parameter is put back to 0")
+  release_btn(2); step(2)
+  check(ctrl.params[1] == 1 and #undo_stack == u + 1, "release does nothing (used to go to scene 1)")
+  press(2); step(); release_btn(2); step()
+  check(#undo_stack == u + 1, "pressing the active scene's button does nothing")
+
+  -- a tap shorter than an engine cycle: only the JSFX saw it
+  gmem[B() + 26] = 0; gmem[B() + 25] = (gmem[B() + 25] or 0) + 1
+  step()
+  check(ctrl.params[1] == 0 and stored(rig, "active") == "0", "latched tap switches")
+  step(3)
+  check(#undo_stack == u + 2, "a latched tap counts once")
+
+  -- paused: kept, last press wins, dropped when the Scene slider moves
+  amp.automode = 4; step()
+  press(3); step(); release_btn(3); press(2); step(); release_btn(2); step()
+  check(ctrl.params[1] == 0, "a press while paused doesn't write the slider")
+  amp.automode = 0; step()
+  check(ctrl.params[1] == 1, "the last press is applied after the pause")
+  amp.automode = 4; step()
+  press(3); step(); release_btn(3); step()
+  set_scene(0); step()
+  amp.automode = 0; step(2)
+  check(ctrl.params[1] == 0, "a scene picked later wins over an earlier press")
+
+  -- MIDI learn request
+  local at
+  for f, fx in ipairs(rig.fx) do if fx == ctrl then at = f - 1 end end
+  local touched, ran = { true, 1, at, 4 }, {}
+  reaper.GetLastTouchedFX = function() return table.unpack(touched) end
+  reaper.Main_OnCommand = function(id) ran[#ran + 1] = id; check(gmem[6] == 1, "busy while the learn window is open") end
+  check(req(4, 1) == 0 and #ran == 1 and ran[1] == 41144, "learn opens for the touched parameter")
+  check(gmem[6] == 0, "busy cleared after learn")
+  touched = { true, 2, 0, 7 }
+  local function ask(s)
+    gmem[1] = s; gmem[4] = 4; gmem[5] = ctrl.params[2]; gmem[7] = ctrl.params[3]
+    gmem[0] = gmem[0] + 1
+  end
+  ask(1); step()
+  check(gmem[3] ~= gmem[0] and #ran == 1, "waits while another parameter was touched last")
+  touched = { true, 1, at, 4 }; step()
+  check(gmem[3] == gmem[0] and gmem[8] == 0 and #ran == 2, "opens once the touch arrives")
+  touched = { false }
+  ask(1); step(20)
+  check(gmem[3] == gmem[0] and gmem[8] == -1 and #ran == 2, "never opens for another parameter")
+  -- a request rejected while waiting doesn't shorten the next one's wait
+  ask(1); step(); amp.automode = 4; step()
+  check(gmem[8] == -1 and gmem[3] == gmem[0], "learn rejected while paused")
+  amp.automode = 0; step(20)
+  ask(1); step()
+  check(gmem[3] ~= gmem[0], "the next learn request waits again")
+  -- an error while a request waits must not stop the engine
+  local get = reaper.GetProjectStateChangeCount
+  reaper.GetProjectStateChangeCount = function() error("boom") end
+  step()
+  reaper.GetProjectStateChangeCount = get
+  check(deferred ~= nil and gmem[3] == gmem[0], "error while learn waits: loop goes on, request answered")
+  clock = clock + 6; step(2); console = {}
+
+  -- a soft pad hit
+  set_scene(0); step()
+  ctrl.params[5] = 0.1; step()
+  check(ctrl.params[1] == 1, "a low value is a press")
+  -- undo that restores a pressed parameter is not a press, a press after it is
+  set_scene(0); step()
+  local n = #undo_stack
+  redo_desc = "Edit FX parameter"; ctrl.params[5] = 1; step()
+  gmem[B() + 26] = 1; gmem[B() + 25] = gmem[B() + 25] + 1; step()
+  check(ctrl.params[1] == 0 and #undo_stack == n, "undo restoring a pressed parameter doesn't switch")
+  ctrl.params[5] = 0; clock = clock + 1; step()
+  ctrl.params[5] = 1; step()
+  check(ctrl.params[1] == 1, "a press after an undo works")
+  redo_desc = nil; step()
+
+  -- reverting to a project saved with a pressed parameter (new track pointers)
+  set_scene(0); step(); clock = clock + 1; step()
+  local reloaded = {}
+  for k, v in pairs(rig) do reloaded[k] = v end
+  proj.tracks[1] = reloaded; ctrl.params[5] = 1; cc = cc + 1
+  clock = clock + 1; step(3)
+  check(gmem[B() + 1] == 1 and ctrl.params[1] == 0, "a pressed parameter in a reverted project is not a press")
+  ctrl.params[5] = 0; proj.tracks[1] = rig; cc = cc + 1; clock = clock + 1; step(3)
+end
+set_scene(0); step()
 
 -- error inside a cycle: logged once, status error, loop keeps running, refresh
 -- balanced, and the recall's undo point closed with what changed before it

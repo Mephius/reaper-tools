@@ -8,7 +8,7 @@ A rig is a folder track with the Rig Scenes plugin on it, plus every track insid
 - each plugin's on/off state,
 - each track's volume and mute.
 
-Switch scenes by clicking, by automating the Scene parameter, or with a MIDI-learned footswitch.
+Switch scenes by clicking, with a MIDI footswitch, or by automating the Scene parameter.
 
 ## Requirements
 
@@ -28,7 +28,7 @@ Switch scenes by clicking, by automating the Scene parameter, or with a MIDI-lea
 1. Add **JS: Rig Scenes** to the FX chain of the rig's folder (parent) track. Put it directly in the chain, not inside a container.
 2. Run the action **rig_scenes_engine.lua** from the Action list. It keeps running in the background; run it again to stop it. The plugin shows "engine running" while it works, and its controls are disabled while the engine is off.
 3. Dial in a sound and click **SAVE** to store it in the active scene.
-4. Click a scene to switch to it. Right-click a scene to save the current sound into it, rename it, or clear it.
+4. Click a scene to switch to it. Right-click a scene to save the current sound into it, rename it, clear it, or assign a footswitch to it.
 
 To start the engine with REAPER, add it to `Scripts/__startup.lua`. Copy its command ID in the Action list (right-click the action, **Copy selected action command ID**), then:
 
@@ -36,6 +36,20 @@ To start the engine with REAPER, add it to `Scripts/__startup.lua`. Copy its com
 -- Scripts/__startup.lua
 reaper.Main_OnCommand(reaper.NamedCommandLookup("_RS0123456789abcdef"), 0) -- your command ID
 ```
+
+### MIDI footswitches and controllers
+
+1. Right-click a scene and choose **MIDI learn: footswitch for "..."**.
+2. Press the button on your controller. REAPER's learn window shows what it received; click **OK**.
+3. Repeat for the other scenes, with a different button for each.
+
+CC buttons and notes (pads, keys) both work. Pressing switches to that scene; releasing does nothing. Use momentary buttons: a latching one, which sends "on" and "off" on alternate presses, only switches on every second press.
+
+The buttons control the plugin's parameters **Go to scene 1** to **Go to scene 8**. Clicking a scene also makes its parameter the last touched one, so **Param > Learn** in the plugin window works too. To change an assignment, choose MIDI learn for that scene again; **Remove** in the learn window deletes it.
+
+If nothing arrives, check that the controller's input is enabled in **Preferences > MIDI Inputs**, including for control messages.
+
+The Scene parameter itself holds all 8 scenes in one value, which suits automation. To show its envelope, pick Scene from the track's envelope list: after a click, "last touched parameter" is the scene's Go to parameter. A button learned to it goes to scene 8 when pressed and back to scene 1 when released. If you set one up that way in version 1.0.0, remove that assignment and learn the scenes as above.
 
 ### Several rigs
 

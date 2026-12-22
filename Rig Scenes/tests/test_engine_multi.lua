@@ -170,6 +170,7 @@ reaper = {
   end,
   Undo_BeginBlock2 = function() undo_open = snapshot_pext() end,
   Undo_CanRedo2 = function() return redo_desc end,
+  Undo_CanUndo2 = function() return undo_stack[#undo_stack] and undo_stack[#undo_stack].label end,
   Undo_EndBlock2 = function(_, label, flags)
     undo_stack[#undo_stack + 1] = { label = label, flags = flags, before = undo_open }
     undo_open = nil

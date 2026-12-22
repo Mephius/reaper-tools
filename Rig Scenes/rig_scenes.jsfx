@@ -21,10 +21,13 @@ noindex: true
 //
 //   Left-click a scene ...... switch to it
 //   SAVE .................... store the current sound into the active scene
-//   Right-click a scene ..... save the current sound into it / rename / clear
+//   Right-click a scene ..... save the current sound into it / rename / clear /
+//                            assign a MIDI footswitch or button to it
 //
-// The Scene slider (1-8) can be automated or MIDI-learned (footswitch).
-// The two hidden sliders are managed by the engine: leave them alone.
+// The Scene slider (1-8) can be automated. The hidden "Go to scene N" sliders
+// are for footswitches: any value above 0 switches to that scene, 0 (the
+// button's release) does nothing.
+// The hidden slot and key sliders are managed by the engine: leave them alone.
 //
 // Renamed scenes are stored on the rig's track; scene_names below are only the
 // defaults for scenes that were never renamed (comma separated, no "|").
@@ -33,6 +36,14 @@ noindex: true
 slider1:scene=0<0,7,1{1,2,3,4,5,6,7,8}>Scene
 slider2:slot=0<0,64,1>-Instance slot (set by the engine)
 slider3:key=0<0,16777215,1>-Instance key (set by the engine)
+slider4:go1=0<0,1,0.001>-Go to scene 1
+slider5:go2=0<0,1,0.001>-Go to scene 2
+slider6:go3=0<0,1,0.001>-Go to scene 3
+slider7:go4=0<0,1,0.001>-Go to scene 4
+slider8:go5=0<0,1,0.001>-Go to scene 5
+slider9:go6=0<0,1,0.001>-Go to scene 6
+slider10:go7=0<0,1,0.001>-Go to scene 7
+slider11:go8=0<0,1,0.001>-Go to scene 8
 
 options:gmem=RigScenes
 
@@ -48,7 +59,7 @@ G_REQ_SEQ    = 0;  // JSFX -> engine: bumped on every request
 G_REQ_SCN    = 1;  // JSFX -> engine: scene the request targets
 G_HEARTBEAT  = 2;  // engine -> JSFX: increments every engine cycle
 G_ACK_SEQ    = 3;  // engine -> JSFX: last request handled
-G_REQ_OP     = 4;  // JSFX -> engine: 1 = save, 2 = clear, 3 = rename
+G_REQ_OP     = 4;  // JSFX -> engine: 1 = save, 2 = clear, 3 = rename, 4 = MIDI learn
 G_REQ_SLOT   = 5;  // JSFX -> engine: slot of the requesting plugin
 G_BUSY       = 6;  // engine -> JSFX: 1 while a modal dialog pauses the engine
 G_REQ_KEY    = 7;  // JSFX -> engine: key of the requesting plugin
@@ -66,10 +77,14 @@ S_REP_GONE    = 21;  //   saved tracks / plugins that no longer exist
 S_REP_NEW     = 22;  //   plugins added after the scene was saved (left as they are)
 S_REP_CHANGED = 23;  //   plugins whose parameter list changed (only on/off restored)
 S_LOADED      = 24;  // scene whose sound the rig holds (-1 = not known yet)
+S_GO_SEQ      = 25;  // JSFX -> engine: bumped when a "Go to scene" slider is pressed
+S_GO_SCN      = 26;  // JSFX -> engine: the scene it asked for
 S_NAMES       = 100; // [100 + n*32 ...] custom name of scene n, empty = default
 
 ST_DETACHED = 0; ST_OK = 1; ST_NESTED = 2; ST_PAUSED = 3; ST_ERROR = 4; ST_HOLD = 5;
-OP_SAVE = 1; OP_CLEAR = 2; OP_RENAME = 3;
+OP_SAVE = 1; OP_CLEAR = 2; OP_RENAME = 3; OP_LEARN = 4;
+FIRST_GO = 4;      // slider number of "Go to scene 1"
+go_known = 0;
 
 // split scene_names into the default-name slots
 len = strlen(scene_names);
@@ -132,15 +147,45 @@ function request(op, s) (
   last_op = op;
 );
 
+// makes "Go to scene s" the last touched parameter, which is what REAPER's
+// MIDI learn works on; its value stays the same
+function touch_go(s) local(mask) (
+  mask = 1 << (FIRST_GO - 1 + s);
+  slider_automate(mask);
+  slider_automate(mask, 1);
+);
+
 function set_scene(s) (
   scene = s;
   slider_automate(1);    // mask bit 0 = slider1
   slider_automate(1, 1); // end the touch, so touch-mode automation is not left open
+  // learning after a click must map this scene, not the whole Scene slider
+  // (not while automation is being written: it would add an envelope)
+  status == ST_OK ? touch_go(s);
 );
 
 function inside(x, y, w, h) (
   mouse_x >= x && mouse_x < x + w && mouse_y >= y && mouse_y < y + h;
 );
+
+@slider
+// A press may be shorter than an engine cycle, so it is latched here. The
+// slider goes straight back to 0: buttons that never send a release keep
+// working, and saved projects and undo points don't hold a pressed one. The
+// first run only takes note: loading a project is not a press.
+b = SLOT_BASE + slot * SLOT_SIZE;
+n = 0;
+loop(NSCENES,
+  slider(FIRST_GO + n) > 0 ? ( // any value: pads send their velocity
+    go_known && slot >= 1 && key > 0 && gmem[b + S_KEY] == key ? (
+      gmem[b + S_GO_SCN] = n;
+      gmem[b + S_GO_SEQ] = gmem[b + S_GO_SEQ] + 1; // written last
+    );
+    slider(FIRST_GO + n) = 0;
+  );
+  n += 1;
+);
+go_known = 1;
 
 @gfx 480 200
 sc = max(gfx_ext_retina, 1);
@@ -208,7 +253,7 @@ gfx_setfont(2, "Arial", 12 * sc);
   !alive ? (
     gfx_set(1, 0.35, 0.3); strcpy(#hdr, "ENGINE OFF - run the action rig_scenes_engine.lua");
   ) : busy ? (
-    gfx_set(0.95, 0.8, 0.3); strcpy(#hdr, "waiting for rename dialog");
+    gfx_set(0.95, 0.8, 0.3); strcpy(#hdr, "waiting for a dialog");
   ) : !registered ? (
     gfx_set(1, 0.35, 0.3); strcpy(#hdr, "not registered - keep it directly in a track FX chain");
   ) : status == ST_ERROR ? (
@@ -305,7 +350,7 @@ compact && !attached ? (
     sprintf(#msg, "partial recall (%d gone, %d new, %d changed) - re-save",
       gmem[B + S_REP_GONE], gmem[B + S_REP_NEW], gmem[B + S_REP_CHANGED]);
   ) : attached ? (
-    gfx_set(0.55, 0.55, 0.55); strcpy(#msg, "click: switch   right-click: save / rename / clear");
+    gfx_set(0.55, 0.55, 0.55); strcpy(#msg, "click: switch   right-click: save / rename / clear / MIDI");
   ) : (
     gfx_set(0.55, 0.55, 0.55); strcpy(#msg, "controls disabled - see message above");
   );
@@ -316,13 +361,15 @@ compact && !attached ? (
 // right-click menu (blocking, so run it after drawing)
 do_menu ? (
   has = gmem[B + S_HAS_DATA + menu_scene] > 0;
-  sprintf(#menu, "%sSave current sound into \"%s\"|Rename \"%s\"...|%sClear \"%s\"",
-    (save_blocked && menu_scene == cur) ? "#" : "", menu_scene, menu_scene, has ? "" : "#", menu_scene);
+  sprintf(#menu, "%sSave current sound into \"%s\"|Rename \"%s\"...|%sClear \"%s\"||%sMIDI learn: footswitch for \"%s\"...",
+    (save_blocked && menu_scene == cur) ? "#" : "", menu_scene, menu_scene, has ? "" : "#", menu_scene,
+    status == ST_OK ? "" : "#", menu_scene);
   gfx_x = mouse_x; gfx_y = mouse_y;
   r = gfx_showmenu(#menu);
   r == 1 ? request(OP_SAVE, menu_scene);
   r == 2 ? (send_name(menu_scene); request(OP_RENAME, menu_scene));
   r == 3 ? request(OP_CLEAR, menu_scene);
+  r == 4 ? (touch_go(menu_scene); request(OP_LEARN, menu_scene));
 );
 
 last_lmb = lmb;

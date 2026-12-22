@@ -1,9 +1,12 @@
 -- @description Rig Scenes: scene switcher for multi-track rigs
 -- @author Max Baryshnikov
 -- @link https://github.com/Mephius/reaper-tools/tree/main/Rig%20Scenes
--- @version 1.0.0
+-- @version 1.1.0
 -- @changelog
---   Initial release.
+--   Each scene can have its own MIDI footswitch or button: right-click the
+--   scene and choose "MIDI learn". Releasing the button no longer switches
+--   to scene 1. New parameters "Go to scene 1" to "Go to scene 8".
+--   Restart the engine and reopen the project after updating.
 -- @provides
 --   [effect] rig_scenes.jsfx
 -- @about
@@ -21,10 +24,9 @@
 --      does the switching; run it again to stop it.
 --   3. Dial in a sound and click SAVE in the plugin to store it in the active
 --      scene. Click a scene to switch to it; right-click a scene to save into
---      it, rename it or clear it.
+--      it, rename it, clear it or assign a MIDI footswitch to it.
 --
---   The Scene parameter can be automated or MIDI-learned, e.g. for a
---   footswitch. Scenes are stored on the rig's track, so they travel with
+--   The Scene parameter can be automated. Scenes are stored on the rig's track, so they travel with
 --   duplicated tracks and track templates. Full guide:
 --   https://github.com/Mephius/reaper-tools/tree/main/Rig%20Scenes
 
@@ -37,8 +39,12 @@
 -- active project. Each one controls a "rig": its own track plus all
 -- tracks inside that track's folder. When its Scene parameter changes, the
 -- engine recalls the stored state of every FX in that rig: parameter values,
--- FX on/off, track volume and mute. It also handles the save/clear/rename
--- requests sent from the JSFX UIs.
+-- FX on/off, track volume and mute. It also handles the save/clear/rename/
+-- MIDI learn requests sent from the JSFX UIs.
+--
+-- Footswitches use the JSFX's "Go to scene N" parameters: when one goes from 0
+-- to 1 the engine moves the Scene parameter there and recalls that scene, as
+-- one undo point. Going back to 0 (the button's release) does nothing.
 --
 -- Several Rig Scenes per project are fine, one per rig. Rigs must not overlap:
 -- a Rig Scenes inside another one's folder (or two on one track) disables
@@ -109,11 +115,15 @@ local S = {
   HAS_DATA = 10,
   REP_SCENE = 20, REP_GONE = 21, REP_NEW = 22, REP_CHANGED = 23,
   LOADED = 24, -- scene whose sound the rig holds (-1 = not known yet)
+  GO_SEQ = 25, GO_SCN = 26, -- a "Go to scene" press, latched by the JSFX
   NAMES = 100,
 }
 local ST_DETACHED, ST_OK, ST_NESTED, ST_PAUSED, ST_ERROR, ST_HOLD = 0, 1, 2, 3, 4, 5
-local OP_SAVE, OP_CLEAR, OP_RENAME = 1, 2, 3
+local OP_SAVE, OP_CLEAR, OP_RENAME, OP_LEARN = 1, 2, 3, 4
 local P_SCENE, P_SLOT, P_KEY, MIN_PARAMS = 0, 1, 2, 6 -- JSFX sliders (+3 REAPER pseudo-params)
+local P_GO = 3                 -- "Go to scene 1"; versions before 1.1.0 lack these sliders
+local GO_MIN_PARAMS = P_GO + NSCENES + 3
+local CMD_LEARN = 41144        -- FX: Set MIDI learn for last touched FX parameter
 
 -- everything a rig stores
 local KEYS = { "active" }
@@ -710,6 +720,7 @@ local function scan(proj, cc)
           -- re-read its scenes and adopt the current sound
           if reaper.ValidatePtr2(proj, i.tr, "MediaTrack*") then carry_data(i.tr, tr) end
           i.republish, i.scene = true, nil
+          i.go_down, i.go_slot, i.go = nil, nil, nil
         end
         i.tr, i.fx, i.tg = tr, f, tg
         restore_from_trash(tr)
@@ -852,19 +863,37 @@ local function scene_label(i, s)
   return ("scene %d%s"):format(s + 1, name ~= "" and (' "%s"'):format(name) or "")
 end
 
+local function has_go_params(i)
+  return reaper.TrackFX_GetNumParams(i.tr, i.fx) >= GO_MIN_PARAMS
+end
+
 -- One undo point per recall, opened only when something actually changes:
 -- left to REAPER, the parameter writes would become one "Edit FX parameter"
 -- point per plugin, and undoing one of them would restore just that plugin.
 -- The active scene is part of it even when the sound already matches: undo
 -- must bring back the slider and the active scene together (follow_scene
 -- relies on that to tell undo/redo from a switch).
-local function recall(proj, i, s)
+-- move_slider: the switch came from a "Go to scene" parameter, so the Scene
+-- slider has to follow. Pressed "Go to scene" parameters are put back to 0, so
+-- that undo points don't hold a pressed one.
+local function recall(proj, i, s, move_slider)
   local data = iget(i, "scene" .. s)
   local gone, new, changed = 0, 0, 0
   local open = false
   local function before_write()
-    if not open then reaper.Undo_BeginBlock2(proj); open = true end
+    if open then return end
+    reaper.Undo_BeginBlock2(proj)
+    open = true
+    if move_slider then reaper.TrackFX_SetParam(i.tr, i.fx, P_SCENE, s) end
+    if has_go_params(i) then
+      for n = 0, NSCENES - 1 do
+        if reaper.TrackFX_GetParam(i.tr, i.fx, P_GO + n) > 0 then
+          reaper.TrackFX_SetParam(i.tr, i.fx, P_GO + n, 0)
+        end
+      end
+    end
   end
+  if move_slider then before_write() end
   local ok, err = true, nil
   if data ~= "" then
     ok, err = pcall(function() gone, new, changed = apply(proj, i.tr, i.guid, data, before_write) end)
@@ -912,6 +941,88 @@ local function follow_scene(proj, i)
   end
 end
 
+-- The scene a "Go to scene" parameter was just pressed for, or nil. The JSFX
+-- latches presses, as a tap can be shorter than an engine cycle; the parameters
+-- are read as well because JSFX code doesn't run while the audio device is
+-- closed. What is found on the first look is not a press.
+local function pressed_scene(i)
+  if not (i.valid and i.slot) or reaper.TrackFX_GetOffline(i.tr, i.fx) or not has_go_params(i) then
+    i.go_down, i.go_slot = nil, nil
+    return nil
+  end
+  local target
+  local down = {}
+  for n = 0, NSCENES - 1 do
+    down[n] = reaper.TrackFX_GetParam(i.tr, i.fx, P_GO + n) > 0 -- any value: pads send their velocity
+    if down[n] and i.go_down and not i.go_down[n] then target = n end
+  end
+  i.go_down = down
+  local b = slot_base(i.slot)
+  local seq = reaper.gmem_read(b + S.GO_SEQ)
+  if i.go_slot == i.slot and seq ~= i.go_seq then
+    local s = math.floor(reaper.gmem_read(b + S.GO_SCN))
+    if s >= 0 and s < NSCENES then target = s end
+  end
+  i.go_slot, i.go_seq = i.slot, seq
+  return target
+end
+
+local st = { proj = nil, fn = nil, last_scan = 0, last_cc = nil, seq = 0, waiting = false, undo_until = 0 }
+
+-- Notices undo and redo by what REAPER offers to undo and redo next. The JSFX
+-- may latch a restored parameter a little later, hence the short window.
+local function watch_undo(proj)
+  local u, r = reaper.Undo_CanUndo2(proj), reaper.Undo_CanRedo2(proj)
+  if (r and (r ~= st.redo or u ~= st.undo)) or (not r and st.redo and u == st.redo) then
+    st.undo_until = reaper.time_precise() + 0.25
+  end
+end
+local function note_undo(proj)
+  st.undo, st.redo = reaper.Undo_CanUndo2(proj), reaper.Undo_CanRedo2(proj)
+end
+
+-- Switches to the scene a footswitch asked for. While recall is paused the
+-- press is kept (the last one wins) and dropped if the Scene slider moves.
+local function follow_pedal(proj, i)
+  local target = pressed_scene(i)
+  -- undo/redo can bring back a pressed parameter: that is not a press
+  if reaper.time_precise() < st.undo_until then target = nil end
+  if i.status ~= ST_OK and i.status ~= ST_PAUSED then i.go = nil; return end
+  if target then i.go = { scene = target, from = i.scene_now } end
+  if i.go and i.go.from ~= i.scene_now then i.go = nil end
+  if not i.go or i.status ~= ST_OK then return end
+  local s = i.go.scene
+  i.go = nil
+  if s ~= i.scene_now then
+    i.scene, i.scene_now = s, s
+    recall(proj, i, s, true)
+  end
+end
+
+-- Opens REAPER's MIDI learn window for "Go to scene <target>". It works on the
+-- last touched parameter; the JSFX has just touched it, but never open it for
+-- another one. REAPER may take a moment to register the touch: returns nil
+-- (ask again next cycle) until learn_until.
+local learn_until
+local function open_learn(i, target)
+  if i.status ~= ST_OK or not has_go_params(i) then return -1 end
+  local ok, tnum, fx, param = reaper.GetLastTouchedFX()
+  local track = math.floor(reaper.GetMediaTrackInfo_Value(i.tr, "IP_TRACKNUMBER"))
+  if not (ok and tnum == track and fx == i.fx and param == P_GO + target) then
+    local now = reaper.time_precise()
+    learn_until = learn_until or now + 0.5
+    if now < learn_until then return nil end
+    learn_until = nil
+    return -1
+  end
+  learn_until = nil
+  reaper.gmem_write(G.BUSY, 1) -- modal, like the rename dialog
+  local ran, err = pcall(reaper.Main_OnCommand, CMD_LEARN, 0)
+  reaper.gmem_write(G.BUSY, 0)
+  if not ran then error(err, 0) end
+  return 0
+end
+
 -- asks for a new name; nil = cancelled or nothing changed, "" = back to default
 local function ask_name(i, target)
   local current = gmem_read_str(G.REQ_STR, NAME_LEN)
@@ -928,11 +1039,13 @@ local function ask_name(i, target)
   return name
 end
 
--- returns 1 = done, 0 = nothing changed, -1 = rejected
+-- returns 1 = done, 0 = nothing changed, -1 = rejected, nil = not yet: call
+-- again next cycle
 local function handle_request(proj, i)
   local op = math.floor(reaper.gmem_read(G.REQ_OP))
   local target = math.floor(reaper.gmem_read(G.REQ_SCN))
   if target < 0 or target >= NSCENES then return -1 end
+  if op == OP_LEARN then return open_learn(i, target) end
   local label = scene_label(i, target)
   local key, value, what
   if op == OP_SAVE then
@@ -967,8 +1080,6 @@ end
 ---------------------------------------------------------------------------
 -- engine cycle
 
-local st = { proj = nil, fn = nil, last_scan = 0, last_cc = nil, seq = 0 }
-
 local function cycle()
   local proj, fn = reaper.EnumProjects(-1)
   if proj ~= st.proj or fn ~= st.fn then -- other tab, or another project opened in this tab
@@ -979,7 +1090,9 @@ local function cycle()
     published_cc = nil
     st.last_scan = 0
     pseudo_cache = {}
+    note_undo(proj)
   end
+  watch_undo(proj)
 
   -- find instances: fast when one was lost, periodic to notice added/removed ones
   local now = reaper.time_precise()
@@ -1030,22 +1143,29 @@ local function cycle()
   -- Handled before scene changes: a SAVE clicked just before a footswitch
   -- or automation moved the slider stores the sound it was clicked on.
   local seq = reaper.gmem_read(G.REQ_SEQ)
-  if seq ~= st.seq then
-    st.seq = seq
+  if seq ~= st.seq then learn_until = nil end
+  if seq ~= st.seq or st.waiting then
+    st.seq, st.waiting = seq, false
     local result = -1
     local i = slots[math.floor(reaper.gmem_read(G.REQ_SLOT))]
     if i and i.key == math.floor(reaper.gmem_read(G.REQ_KEY))
         and (i.status == ST_OK or i.status == ST_PAUSED) then
       result = handle_request(proj, i)
     end
-    reaper.gmem_write(G.ACK_RESULT, result)
-    reaper.gmem_write(G.ACK_SEQ, seq)
+    if result then
+      reaper.gmem_write(G.ACK_RESULT, result)
+      reaper.gmem_write(G.ACK_SEQ, seq)
+    else
+      st.waiting = true -- still unanswered: ask again next cycle
+    end
   end
 
   for _, i in ipairs(order) do
+    follow_pedal(proj, i)
     if i.status == ST_OK then follow_scene(proj, i) end
     if i.slot then reaper.gmem_write(slot_base(i.slot) + S.LOADED, i.scene or -1) end
   end
+  note_undo(proj)
 end
 
 ---------------------------------------------------------------------------
@@ -1081,6 +1201,7 @@ local function loop()
     error_until = reaper.time_precise() + 5
     st.last_scan = 0 -- rescan on the next cycle
     reaper.gmem_write(G.BUSY, 0)
+    st.waiting = false
     if reaper.gmem_read(G.ACK_SEQ) ~= st.seq then -- don't leave a request hanging
       reaper.gmem_write(G.ACK_RESULT, -1)
       reaper.gmem_write(G.ACK_SEQ, st.seq)
