@@ -1,18 +1,21 @@
 -- @description Rig Scenes: scene switcher for multi-track rigs
 -- @author Max Baryshnikov
 -- @link https://github.com/Mephius/reaper-tools/tree/main/Rig%20Scenes
--- @version 1.1.0
+-- @version 1.2.0
 -- @changelog
---   Each scene can have its own MIDI footswitch or button: right-click the
---   scene and choose "MIDI learn". Releasing the button no longer switches
---   to scene 1. New parameters "Go to scene 1" to "Go to scene 8".
+--   Up to 16 scenes per rig. Choose how many the plugin shows (4, 8, 12 or
+--   16) in its header or right-click menu; hiding scenes deletes nothing.
+--   New parameters "Go to scene 9" to "Go to scene 16"; existing footswitch
+--   assignments keep working. A knob or button learned to the Scene parameter
+--   itself now spans 16 scenes.
+--   The plugin shows a red bar as soon as the engine stops.
 --   Restart the engine and reopen the project after updating.
 -- @provides
 --   [effect] rig_scenes.jsfx
 -- @about
 --   # Rig Scenes
 --
---   Switch between up to 8 scenes across a whole multi-track rig: a folder
+--   Switch between up to 16 scenes across a whole multi-track rig: a folder
 --   track and every track inside it. A scene stores the parameters and on/off
 --   state of every plugin in the rig, plus each track's volume and mute.
 --
@@ -95,10 +98,14 @@ local NS        = "RigScenes"  -- gmem namespace, must match options:gmem in the
 local EXT       = "RigScenes"  -- project ext-state section used by older versions
 local PEXT      = "P_EXT:RigScenes_" -- track extension data, one value per key below
 local MARK      = "v"          -- set on every track that holds Rig Scenes data
-local NSCENES   = 8
+local NSCENES   = 16
 local NAME_LEN  = 32           -- bytes per name in gmem, including the terminating 0
 local MAX_SLOTS = 64
 local SLOT_BASE, SLOT_SIZE = 1000, 512
+-- Scenes 9-16 don't fit in the block above. They have a second one, so that a
+-- plugin of an older version, still loaded after an update, keeps working.
+local BLOCK_SCENES = 8
+local MORE_BASE = 40000
 local MAX_KEY   = 16777215
 local UNDO_TRACKCFG = 1        -- undo state flag that covers track extension data
 local UNDO_FX = 2              -- undo state flag that covers FX (the plugin's hidden sliders)
@@ -107,6 +114,7 @@ local UNDO_FX = 2              -- undo state flag that covers FX (the plugin's h
 local G = {
   REQ_SEQ = 0, REQ_SCN = 1, HEARTBEAT = 2, ACK_SEQ = 3, REQ_OP = 4,
   REQ_SLOT = 5, BUSY = 6, REQ_KEY = 7, ACK_RESULT = 8, ENGINE_ID = 9,
+  SCENES = 10, -- number of scenes this engine handles (0 before 1.2.0: 8)
   REQ_STR = 50,
 }
 -- one block per Rig Scenes instance at SLOT_BASE + slot * SLOT_SIZE:
@@ -121,8 +129,7 @@ local S = {
 local ST_DETACHED, ST_OK, ST_NESTED, ST_PAUSED, ST_ERROR, ST_HOLD = 0, 1, 2, 3, 4, 5
 local OP_SAVE, OP_CLEAR, OP_RENAME, OP_LEARN = 1, 2, 3, 4
 local P_SCENE, P_SLOT, P_KEY, MIN_PARAMS = 0, 1, 2, 6 -- JSFX sliders (+3 REAPER pseudo-params)
-local P_GO = 3                 -- "Go to scene 1"; versions before 1.1.0 lack these sliders
-local GO_MIN_PARAMS = P_GO + NSCENES + 3
+local P_GO = 3                 -- "Go to scene 1"; 1.1.0 has 8 of these sliders, older versions none
 local CMD_LEARN = 41144        -- FX: Set MIDI learn for last touched FX parameter
 
 -- everything a rig stores
@@ -525,8 +532,10 @@ local function publish_state(i, force)
   i.shown = shown
   local b = slot_base(i.slot)
   for s = 0, NSCENES - 1 do
-    reaper.gmem_write(b + S.HAS_DATA + s, has[s + 1] == "1" and 1 or 0)
-    gmem_write_str(b + S.NAMES + s * NAME_LEN, NAME_LEN, names[s + 1])
+    local sb, n = b, s
+    if s >= BLOCK_SCENES then sb, n = MORE_BASE + i.slot * SLOT_SIZE, s - BLOCK_SCENES end
+    reaper.gmem_write(sb + S.HAS_DATA + n, has[s + 1] == "1" and 1 or 0)
+    gmem_write_str(sb + S.NAMES + n * NAME_LEN, NAME_LEN, names[s + 1])
   end
   reaper.gmem_write(b + S.NAMES_VER, reaper.gmem_read(b + S.NAMES_VER) + 1)
 end
@@ -863,8 +872,10 @@ local function scene_label(i, s)
   return ("scene %d%s"):format(s + 1, name ~= "" and (' "%s"'):format(name) or "")
 end
 
-local function has_go_params(i)
-  return reaper.TrackFX_GetNumParams(i.tr, i.fx) >= GO_MIN_PARAMS
+-- how many "Go to scene" parameters the loaded version of the plugin has
+local function go_count(i)
+  local n = reaper.TrackFX_GetNumParams(i.tr, i.fx) - 3 - P_GO -- 3 REAPER pseudo-params
+  return n >= NSCENES and NSCENES or n >= 8 and 8 or 0
 end
 
 -- One undo point per recall, opened only when something actually changes:
@@ -885,11 +896,9 @@ local function recall(proj, i, s, move_slider)
     reaper.Undo_BeginBlock2(proj)
     open = true
     if move_slider then reaper.TrackFX_SetParam(i.tr, i.fx, P_SCENE, s) end
-    if has_go_params(i) then
-      for n = 0, NSCENES - 1 do
-        if reaper.TrackFX_GetParam(i.tr, i.fx, P_GO + n) > 0 then
-          reaper.TrackFX_SetParam(i.tr, i.fx, P_GO + n, 0)
-        end
+    for n = 0, go_count(i) - 1 do
+      if reaper.TrackFX_GetParam(i.tr, i.fx, P_GO + n) > 0 then
+        reaper.TrackFX_SetParam(i.tr, i.fx, P_GO + n, 0)
       end
     end
   end
@@ -946,13 +955,14 @@ end
 -- are read as well because JSFX code doesn't run while the audio device is
 -- closed. What is found on the first look is not a press.
 local function pressed_scene(i)
-  if not (i.valid and i.slot) or reaper.TrackFX_GetOffline(i.tr, i.fx) or not has_go_params(i) then
+  local count = i.valid and i.slot and not reaper.TrackFX_GetOffline(i.tr, i.fx) and go_count(i) or 0
+  if count == 0 then
     i.go_down, i.go_slot = nil, nil
     return nil
   end
   local target
   local down = {}
-  for n = 0, NSCENES - 1 do
+  for n = 0, count - 1 do
     down[n] = reaper.TrackFX_GetParam(i.tr, i.fx, P_GO + n) > 0 -- any value: pads send their velocity
     if down[n] and i.go_down and not i.go_down[n] then target = n end
   end
@@ -1005,7 +1015,7 @@ end
 -- (ask again next cycle) until learn_until.
 local learn_until
 local function open_learn(i, target)
-  if i.status ~= ST_OK or not has_go_params(i) then return -1 end
+  if i.status ~= ST_OK or target >= go_count(i) then return -1 end
   local ok, tnum, fx, param = reaper.GetLastTouchedFX()
   local track = math.floor(reaper.GetMediaTrackInfo_Value(i.tr, "IP_TRACKNUMBER"))
   if not (ok and tnum == track and fx == i.fx and param == P_GO + target) then
@@ -1174,6 +1184,7 @@ end
 reaper.gmem_attach(NS)
 local my_id = reaper.time_precise() + math.random()
 reaper.gmem_write(G.ENGINE_ID, my_id)
+reaper.gmem_write(G.SCENES, NSCENES)
 reaper.gmem_write(G.BUSY, 0)
 for s = 1, MAX_SLOTS do -- forget blocks of a previous run
   reaper.gmem_write(slot_base(s) + S.KEY, 0)
@@ -1220,7 +1231,10 @@ if reaper.set_action_options then
   reaper.set_action_options(1 | 4) -- re-run stops it; show as "on" in the action list
 end
 reaper.atexit(function()
-  if reaper.gmem_read(G.ENGINE_ID) == my_id then reaper.gmem_write(G.BUSY, 0) end
+  if reaper.gmem_read(G.ENGINE_ID) == my_id then
+    reaper.gmem_write(G.BUSY, 0)
+    reaper.gmem_write(G.HEARTBEAT, 0) -- stopped: the plugins show it at once
+  end
   if reaper.set_action_options then reaper.set_action_options(8) end
 end)
 

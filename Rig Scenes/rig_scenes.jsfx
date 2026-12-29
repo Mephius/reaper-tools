@@ -23,8 +23,13 @@ noindex: true
 //   SAVE .................... store the current sound into the active scene
 //   Right-click a scene ..... save the current sound into it / rename / clear /
 //                            assign a MIDI footswitch or button to it
+//   Right-click elsewhere ... choose how many scenes are shown
 //
-// The Scene slider (1-8) can be automated. The hidden "Go to scene N" sliders
+// The numbers in the header (4 8 12 16) choose how many scenes are shown. There
+// are always 16: hidden ones keep their sound and still answer footswitches
+// and automation.
+//
+// The Scene slider (1-16) can be automated. The hidden "Go to scene N" sliders
 // are for footswitches: any value above 0 switches to that scene, 0 (the
 // button's release) does nothing.
 // The hidden slot and key sliders are managed by the engine: leave them alone.
@@ -33,7 +38,7 @@ noindex: true
 // defaults for scenes that were never renamed (comma separated, no "|").
 // The plugin passes audio through untouched.
 
-slider1:scene=0<0,7,1{1,2,3,4,5,6,7,8}>Scene
+slider1:scene=0<0,15,1{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}>Scene
 slider2:slot=0<0,64,1>-Instance slot (set by the engine)
 slider3:key=0<0,16777215,1>-Instance key (set by the engine)
 slider4:go1=0<0,1,0.001>-Go to scene 1
@@ -44,20 +49,29 @@ slider8:go5=0<0,1,0.001>-Go to scene 5
 slider9:go6=0<0,1,0.001>-Go to scene 6
 slider10:go7=0<0,1,0.001>-Go to scene 7
 slider11:go8=0<0,1,0.001>-Go to scene 8
+slider12:go9=0<0,1,0.001>-Go to scene 9
+slider13:go10=0<0,1,0.001>-Go to scene 10
+slider14:go11=0<0,1,0.001>-Go to scene 11
+slider15:go12=0<0,1,0.001>-Go to scene 12
+slider16:go13=0<0,1,0.001>-Go to scene 13
+slider17:go14=0<0,1,0.001>-Go to scene 14
+slider18:go15=0<0,1,0.001>-Go to scene 15
+slider19:go16=0<0,1,0.001>-Go to scene 16
+slider20:shown=8<4,16,4>-Scenes shown
 
 options:gmem=RigScenes
 
 @init
 ext_noinit = 1;
-scene_names = "Rhythm,Lead,Crunch,Clean,Ambient,Scene 6,Scene 7,Scene 8";
-NSCENES = 8;
+scene_names = "Rhythm,Lead,Crunch,Clean,Ambient,Scene 6,Scene 7,Scene 8,Scene 9,Scene 10,Scene 11,Scene 12,Scene 13,Scene 14,Scene 15,Scene 16";
+NSCENES = 16;
 NAME_LEN = 32;     // bytes per name in gmem, including the terminating 0
-S_DEFAULT = 16;    // string slots 16..23 hold default names, 0..7 the displayed ones
+S_DEFAULT = 16;    // string slots 16..31 hold default names, 0..15 the displayed ones
 
 // gmem layout, shared with rig_scenes_engine.lua. Global part:
 G_REQ_SEQ    = 0;  // JSFX -> engine: bumped on every request
 G_REQ_SCN    = 1;  // JSFX -> engine: scene the request targets
-G_HEARTBEAT  = 2;  // engine -> JSFX: increments every engine cycle
+G_HEARTBEAT  = 2;  // engine -> JSFX: increments every engine cycle, 0 = stopped
 G_ACK_SEQ    = 3;  // engine -> JSFX: last request handled
 G_REQ_OP     = 4;  // JSFX -> engine: 1 = save, 2 = clear, 3 = rename, 4 = MIDI learn
 G_REQ_SLOT   = 5;  // JSFX -> engine: slot of the requesting plugin
@@ -65,6 +79,7 @@ G_BUSY       = 6;  // engine -> JSFX: 1 while a modal dialog pauses the engine
 G_REQ_KEY    = 7;  // JSFX -> engine: key of the requesting plugin
 G_ACK_RESULT = 8;  // engine -> JSFX: 1 = done, 0 = nothing changed, -1 = rejected
 G_ENGINE_ID  = 9;  // engine only: the newest engine instance wins
+G_SCENES     = 10; // engine -> JSFX: scenes it handles (0 before 1.2.0: 8)
 G_REQ_STR    = 50; // JSFX -> engine: current name of the scene being renamed
 // one block per Rig Scenes at SLOT_BASE + slot * SLOT_SIZE (engine -> JSFX):
 SLOT_BASE = 1000; SLOT_SIZE = 512;
@@ -80,10 +95,13 @@ S_LOADED      = 24;  // scene whose sound the rig holds (-1 = not known yet)
 S_GO_SEQ      = 25;  // JSFX -> engine: bumped when a "Go to scene" slider is pressed
 S_GO_SCN      = 26;  // JSFX -> engine: the scene it asked for
 S_NAMES       = 100; // [100 + n*32 ...] custom name of scene n, empty = default
+// scenes 9-16 don't fit above: same offsets for them in a second block
+BLOCK_SCENES = 8; MORE_BASE = 40000;
 
 ST_DETACHED = 0; ST_OK = 1; ST_NESTED = 2; ST_PAUSED = 3; ST_ERROR = 4; ST_HOLD = 5;
 OP_SAVE = 1; OP_CLEAR = 2; OP_RENAME = 3; OP_LEARN = 4;
 FIRST_GO = 4;      // slider number of "Go to scene 1"
+SHOWN_MASK = 1 << 19; // slider20
 go_known = 0;
 
 // split scene_names into the default-name slots
@@ -101,18 +119,28 @@ loop(len + 1,
 gfx_ext_retina = 1;
 gfx_clear = 0x1c1c1c;
 last_lmb = 0; last_rmb = 0;
-last_hb = gmem[G_HEARTBEAT]; stale = 45; // treated as off until the heartbeat moves
+last_hb = gmem[G_HEARTBEAT]; stale = 30; // treated as off until the heartbeat moves
 names_ver = -1; names_from = -1;
 my_seq = -1; shown_seq = -1;
 flash = 0; last_op = 0; last_res = 0;
 
-// custom names from the block at base b, or the defaults (b < 0)
-function load_names(b) local(s, k, nlen, done, base) (
+// where the engine puts the data flag and the name of scene s
+function data_addr(s) (
+  s < BLOCK_SCENES ? SLOT_BASE + slot * SLOT_SIZE + S_HAS_DATA + s
+                   : MORE_BASE + slot * SLOT_SIZE + S_HAS_DATA + s - BLOCK_SCENES;
+);
+function name_addr(s) (
+  s < BLOCK_SCENES ? SLOT_BASE + slot * SLOT_SIZE + S_NAMES + s * NAME_LEN
+                   : MORE_BASE + slot * SLOT_SIZE + S_NAMES + (s - BLOCK_SCENES) * NAME_LEN;
+);
+
+// custom names from this plugin's blocks, or the defaults (custom = 0)
+function load_names(custom) local(s, k, nlen, done, base) (
   s = 0;
   loop(NSCENES,
     nlen = 0;
-    b >= 0 ? (
-      base = b + S_NAMES + s * NAME_LEN;
+    custom ? (
+      base = name_addr(s);
       done = 0;
       loop(NAME_LEN - 1,
         !done ? (gmem[base + nlen] > 0 ? (nlen += 1) : (done = 1));
@@ -164,6 +192,13 @@ function set_scene(s) (
   status == ST_OK ? touch_go(s);
 );
 
+// how many scenes the window shows; saved with the plugin
+function set_shown(n) (
+  shown = n;
+  slider_automate(SHOWN_MASK);
+  slider_automate(SHOWN_MASK, 1);
+);
+
 function inside(x, y, w, h) (
   mouse_x >= x && mouse_x < x + w && mouse_y >= y && mouse_y < y + h;
 );
@@ -195,7 +230,7 @@ compact = gfx_h < 120 * sc; // e.g. embedded in the TCP/MCP: buttons only
 hb = gmem[G_HEARTBEAT];
 hb != last_hb ? (last_hb = hb; stale = 0) : (stale += 1);
 busy = gmem[G_BUSY] > 0;
-alive = busy || stale < 45;
+alive = busy || (hb > 0 && stale < 30);
 B = SLOT_BASE + slot * SLOT_SIZE;
 registered = alive && slot >= 1 && key > 0 && gmem[B + S_KEY] == key; // this block is ours
 status = registered ? gmem[B + S_STATUS] : -1;
@@ -208,14 +243,17 @@ cur = min(max(floor(scene + 0.5), 0), NSCENES - 1);
 loaded = registered ? gmem[B + S_LOADED] : -1;
 save_blocked = status == ST_PAUSED && loaded >= 0 && loaded != cur;
 can_save = can_request && !save_blocked;
+// an engine older than 1.2.0 handles 8 scenes only
+max_shown = alive && gmem[G_SCENES] < NSCENES ? 8 : NSCENES;
+nshown = min(min(max(floor(shown / 4 + 0.5), 1) * 4, NSCENES), max_shown);
 
 // names: from our block, or the defaults while not registered
 registered ? (
   (names_from != B || gmem[B + S_NAMES_VER] != names_ver) ? (
-    names_from = B; names_ver = gmem[B + S_NAMES_VER]; load_names(B);
+    names_from = B; names_ver = gmem[B + S_NAMES_VER]; load_names(1);
   );
 ) : (
-  names_from != -2 ? (names_from = -2; names_ver = -1; load_names(-1));
+  names_from != -2 ? (names_from = -2; names_ver = -1; load_names(0));
 );
 
 // result of our own last request
@@ -231,16 +269,38 @@ rmb = mouse_cap & 2;
 lclick = lmb && !last_lmb;
 rclick = rmb && !last_rmb;
 used = 0; // one click acts on one control only
+new_shown = 0;
 
 // layout
 pad = (compact ? 3 : 8) * sc;
 head_h = compact ? 0 : 24 * sc;
 foot_h = compact ? 0 : 44 * sc;
-rows = compact && gfx_h < 60 * sc ? 1 : 2;
-cols = NSCENES / rows;
+vgap = pad;
+grid_h = gfx_h - head_h - foot_h;
+rows = compact ? (gfx_h < 60 * sc || nshown == 4 ? 1 : 2) : nshown / 4;
+compact && nshown > 8 && gfx_w / nshown < 45 * sc && (gfx_h - 3 * pad) / 2 >= 20 * sc ? (rows = 2); // else numbers in one row
+!compact ? (
+  min_h = 20 * sc; // a line of text always fits into a button
+  // a wide, low window: fewer rows, as long as the names still have room
+  loop(2,
+    fewer = rows > 2 ? 2 : 1;
+    rows > 1 && (grid_h - pad) / rows - pad < 34 * sc && gfx_w / (nshown / fewer) >= 90 * sc ? (rows = fewer);
+  );
+  // still too low (narrow buttons need two lines: number and name): smaller
+  // gaps and SAVE button first, then fewer rows
+  (grid_h - pad) / rows - pad < (gfx_w / (nshown / rows) < 108 * sc ? 28 * sc : min_h) ? (
+    vgap = 3 * sc; foot_h = 32 * sc;
+    grid_h = gfx_h - head_h - foot_h;
+    loop(2, rows > 1 && (grid_h - vgap) / rows - vgap < min_h ? (rows = rows > 2 ? 2 : 1));
+  );
+);
+cols = nshown / rows;
 bw = max((gfx_w - pad * (cols + 1)) / cols, 1);
-bh = max((gfx_h - head_h - foot_h - pad * (rows + 1)) / rows, 1);
-gfx_setfont(1, "Arial", compact ? max(min(15 * sc, bh * 0.5), 6) : 15 * sc, 'b');
+bh = max((grid_h - vgap * (rows + 1)) / rows, 1);
+narrow = !compact && bw < 100 * sc; // name and number can't sit side by side
+gfx_setfont(1, "Arial", compact ? max(min(15 * sc, bh * 0.6), 6) : (bw < 80 * sc ? 12 : 15) * sc, 'b');
+gfx_setfont(3, "Arial", 15 * sc, 'b');
+numbers = nshown > 8 && bw < (compact ? 45 : 50) * sc; // too narrow to tell names apart
 gfx_setfont(2, "Arial", 12 * sc);
 
 // header
@@ -251,7 +311,15 @@ gfx_setfont(2, "Arial", 12 * sc);
   gfx_drawstr("RIG SCENES");
 
   !alive ? (
-    gfx_set(1, 0.35, 0.3); strcpy(#hdr, "ENGINE OFF - run the action rig_scenes_engine.lua");
+    // nothing works without the engine: a red bar across the whole window
+    gfx_set(0.8, 0.12, 0.1); gfx_rect(0, 0, gfx_w, head_h);
+    gfx_set(1, 1, 1); strcpy(#hdr, "ENGINE OFF - run the action rig_scenes_engine.lua");
+    gfx_setfont(3);
+    gfx_measurestr(#hdr, tw, th);
+    tw > gfx_w - pad * 2 ? gfx_setfont(2);
+    gfx_x = pad; gfx_y = 0;
+    gfx_drawstr(#hdr, 4, gfx_w, head_h);
+    strcpy(#hdr, "");
   ) : busy ? (
     gfx_set(0.95, 0.8, 0.3); strcpy(#hdr, "waiting for a dialog");
   ) : !registered ? (
@@ -265,22 +333,51 @@ gfx_setfont(2, "Arial", 12 * sc);
   ) : status == ST_PAUSED ? (
     gfx_set(0.95, 0.8, 0.3); strcpy(#hdr, "automation write mode on - recall paused");
   ) : status == ST_OK ? (
-    gfx_set(0.35, 0.85, 0.45); strcpy(#hdr, "engine running");
+    // point out what the chosen number of scenes hides
+    hidden = 0; i = nshown;
+    loop(NSCENES - nshown, gmem[data_addr(i)] > 0 ? (hidden += 1); i += 1);
+    cur >= nshown ? (
+      gfx_set(0.95, 0.8, 0.3); sprintf(#hdr, "scene %d active (hidden)", cur + 1);
+    ) : (
+      gfx_set(0.35, 0.85, 0.45);
+      hidden > 0 ? sprintf(#hdr, hidden == 1 ? "%d saved scene hidden" : "%d saved scenes hidden", hidden) : strcpy(#hdr, "engine running");
+    );
   ) : (
     gfx_set(1, 0.35, 0.3); strcpy(#hdr, "engine can't use this plugin - put it in a track FX chain");
   );
   gfx_x = 0; gfx_y = pad * 0.75;
   gfx_drawstr(#hdr, 2, gfx_w - pad, head_h);
+
+  // number of scenes to show; the right-click menu has it too, for windows
+  // too narrow for this
+  gfx_measurestr(#hdr, tw, th);
+  cx = pad + 84 * sc; cw = 22 * sc;
+  status == ST_OK && cx + cw * 4 + pad < gfx_w - pad - tw ? (
+    i = 4;
+    loop(4,
+      hover = i <= max_shown && inside(cx, 0, cw, head_h);
+      i == nshown ? (
+        gfx_set(0.3, 0.3, 0.34); gfx_rect(cx, pad * 0.5, cw, 17 * sc);
+        gfx_set(1, 1, 1);
+      ) : i > max_shown ? gfx_set(0.3, 0.3, 0.3) : hover ? gfx_set(0.95, 0.95, 0.95) : gfx_set(0.55, 0.55, 0.55);
+      sprintf(#num, "%d", i);
+      gfx_x = cx; gfx_y = pad * 0.75;
+      gfx_drawstr(#num, 1, cx + cw, head_h);
+      !used && hover && lclick && i != nshown ? (used = 1; new_shown = i);
+      cx += cw;
+      i += 4;
+    );
+  );
 );
 
 // scene buttons
 do_menu = 0;
 i = 0;
-loop(NSCENES,
+loop(nshown,
   bx = pad + (i % cols) * (bw + pad);
-  by = head_h + pad + floor(i / cols) * (bh + pad);
+  by = head_h + vgap + floor(i / cols) * (bh + vgap);
   hover = attached && inside(bx, by, bw, bh); // no hover, no clicks unless the engine is attached
-  has = registered && gmem[B + S_HAS_DATA + i] > 0;
+  has = registered && gmem[data_addr(i)] > 0;
   active = i == cur;
 
   !attached ? (active ? gfx_set(0.38, 0.28, 0.22) : gfx_set(0.17, 0.17, 0.19))
@@ -288,22 +385,25 @@ loop(NSCENES,
   gfx_rect(bx, by, bw, bh);
 
   // slot number (what automation / MIDI learn shows)
-  !compact ? (
+  !compact && !numbers && (!narrow || bh >= 28 * sc) ? (
     gfx_setfont(2);
     attached && active ? gfx_set(1, 0.85, 0.7) : gfx_set(0.45, 0.45, 0.45);
-    gfx_x = bx + 5 * sc; gfx_y = by + 4 * sc;
+    gfx_x = bx + 5 * sc; gfx_y = by + (narrow && bh < 44 * sc ? 1 : 4) * sc;
     gfx_printf("%d", i + 1);
   );
 
   gfx_setfont(1);
   !attached ? gfx_set(0.5, 0.5, 0.5) : active ? gfx_set(1, 1, 1) : gfx_set(0.88, 0.88, 0.88);
-  gfx_x = bx; gfx_y = by;
-  gfx_drawstr(i, 1 | 4, bx + bw, by + bh);
+  gfx_x = bx; gfx_y = by + (narrow && !numbers && bh >= 28 * sc && bh < 44 * sc ? 12 * sc : 0); // below the number
+  numbers ? (
+    sprintf(#num, "%d", i + 1);
+    gfx_drawstr(#num, 1 | 4, bx + bw, by + bh);
+  ) : gfx_drawstr(i, 1 | 4, bx + bw, by + bh);
 
   has ? (
     attached ? gfx_set(0.35, 0.9, 0.45) : gfx_set(0.4, 0.45, 0.4);
     gfx_circle(bx + bw - 6 * sc, by + 6 * sc, 2.5 * sc, 1);
-  ) : !compact && registered ? (
+  ) : !compact && registered && bh >= 44 * sc ? ( // below that it would cover the name
     gfx_setfont(2);
     gfx_set(0.55, 0.55, 0.55);
     gfx_x = bx; gfx_y = by + bh - 16 * sc;
@@ -319,6 +419,13 @@ loop(NSCENES,
 compact && !attached ? (
   gfx_set(1, 0.35, 0.3);
   gfx_rect(0, 0, gfx_w, max(2 * sc, 1));
+  !alive ? (
+    th = min(gfx_h, 20 * sc);
+    gfx_set(0.8, 0.12, 0.1); gfx_rect(0, (gfx_h - th) / 2, gfx_w, th);
+    gfx_set(1, 1, 1); gfx_setfont(gfx_h < 18 * sc ? 2 : 3);
+    gfx_x = 0; gfx_y = (gfx_h - th) / 2;
+    gfx_drawstr("ENGINE OFF", 1 | 4, gfx_w, (gfx_h + th) / 2);
+  );
 );
 
 // SAVE button + status line
@@ -328,7 +435,7 @@ compact && !attached ? (
   shover = can_save && inside(sx, sy, sw, sh);
   can_save ? (shover ? gfx_set(0.25, 0.55, 0.85) : gfx_set(0.2, 0.42, 0.68)) : gfx_set(0.25, 0.25, 0.25);
   gfx_rect(sx, sy, sw, sh);
-  gfx_setfont(1);
+  gfx_setfont(3);
   can_save ? gfx_set(1, 1, 1) : gfx_set(0.5, 0.5, 0.5);
   sprintf(#lbl, "SAVE to %s", cur);
   gfx_x = sx; gfx_y = sy;
@@ -358,19 +465,35 @@ compact && !attached ? (
   gfx_drawstr(#msg, 4, gfx_w - pad, sy + sh);
 );
 
-// right-click menu (blocking, so run it after drawing)
+// Right-click menu (blocking, so run it after drawing). Every right-click opens
+// one: REAPER may not report the release of a click that opened nothing, and
+// the next right-click would be lost.
+!used && rclick && !busy ? (used = 1; do_menu = 1; menu_scene = -1);
 do_menu ? (
-  has = gmem[B + S_HAS_DATA + menu_scene] > 0;
-  sprintf(#menu, "%sSave current sound into \"%s\"|Rename \"%s\"...|%sClear \"%s\"||%sMIDI learn: footswitch for \"%s\"...",
-    (save_blocked && menu_scene == cur) ? "#" : "", menu_scene, menu_scene, has ? "" : "#", menu_scene,
-    status == ST_OK ? "" : "#", menu_scene);
+  strcpy(#menu, "");
+  menu_scene >= 0 ? (
+    has = gmem[data_addr(menu_scene)] > 0;
+    sprintf(#menu, "%sSave current sound into \"%s\"|Rename \"%s\"...|%sClear \"%s\"||%sMIDI learn: footswitch for \"%s\"...||",
+      (save_blocked && menu_scene == cur) ? "#" : "", menu_scene, menu_scene, has ? "" : "#", menu_scene,
+      status == ST_OK ? "" : "#", menu_scene);
+  );
+  i = 4;
+  loop(4,
+    sprintf(#item, "%s%sShow %d scenes%s", status != ST_OK || i > max_shown ? "#" : "", i == nshown ? "!" : "", i, i < 16 ? "|" : "");
+    strcat(#menu, #item);
+    i += 4;
+  );
   gfx_x = mouse_x; gfx_y = mouse_y;
   r = gfx_showmenu(#menu);
+  r > 0 && menu_scene < 0 ? (r += 4); // only the last four items were there
   r == 1 ? request(OP_SAVE, menu_scene);
   r == 2 ? (send_name(menu_scene); request(OP_RENAME, menu_scene));
   r == 3 ? request(OP_CLEAR, menu_scene);
   r == 4 ? (touch_go(menu_scene); request(OP_LEARN, menu_scene));
+  r >= 5 ? (new_shown = (r - 4) * 4);
 );
+
+new_shown > 0 && new_shown != nshown ? set_shown(new_shown);
 
 last_lmb = lmb;
 last_rmb = rmb;

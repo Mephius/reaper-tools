@@ -276,7 +276,7 @@ check(stored(rig, "name2") == nil and name_of(2) == "", "custom name removed")
 -- clear
 check(req(2, 1) == 1, "clear ok")
 check(gmem[B() + 11] == 0, "scene 1 empty after clear")
-check(req(1, 9) == -1, "bad target rejected")
+check(req(1, 16) == -1, "bad target rejected")
 check(req(7, 0) == -1, "bad op rejected")
 
 -- switching to an empty scene changes nothing
@@ -523,6 +523,63 @@ do
 end
 set_scene(0); step()
 
+---------------------------------------------------------------------------
+-- 16 scenes: 9-16 have their flags and names in a second gmem block
+do
+  local function M() return 40000 + ctrl.params[2] * 512 end
+  local function name_hi(s)
+    local t = {}
+    for k = 0, 31 do local c = gmem[M() + 100 + (s - 8) * 32 + k] or 0; if c <= 0 then break end; t[#t + 1] = string.char(c) end
+    return table.concat(t)
+  end
+  check(gmem[10] == 16, "engine tells how many scenes it handles")
+
+  -- the plugin of 1.1.0, not reloaded after the update: 8 footswitches
+  check(ctrl.n == 14, "still the 1.1.0 plugin")
+  local before, old_scene = #undo_stack, ctrl.params[1]
+  ctrl.params[13] = 0; step(); ctrl.params[13] = 1; step(2)
+  check(ctrl.params[1] == old_scene and #undo_stack == before, "wet of the 1.1.0 plugin is not a footswitch")
+  check(req(4, 8) == -1, "no MIDI learn for a parameter the 1.1.0 plugin lacks")
+  ctrl.params[6] = 1; step(); ctrl.params[6] = 0; step()
+  check(ctrl.params[1] == 2, "footswitch 3 of the 1.1.0 plugin works")
+  set_scene(0); step()
+
+  -- the 1.2.0 plugin: 3 + 16 "Go to scene" + scenes shown, and REAPER's 3
+  ctrl.n = 23
+  for p = 4, 19 do ctrl.params[p] = 0 end
+  ctrl.params[20] = 8; ctrl.params[21] = 0; ctrl.params[22] = 1; ctrl.params[23] = 0
+  step(3)
+  check(ctrl.params[1] == 0 and gmem[B() + 1] == 1, "updated plugin is attached, no scene change")
+
+  local names_lo = {}
+  for s = 0, 7 do names_lo[s] = name_of(s) end
+  amp.fx[1].params[1] = 0.21
+  check(req(1, 15) == 1 and stored(rig, "scene15") ~= nil, "save scene 16")
+  check(gmem[M() + 10 + 7] == 1 and gmem[M() + 10 + 6] == 0, "scene 16 shown as saved, 15 not")
+  dialog_answer = { true, "Solo High" }
+  check(req(3, 15, "Scene 16") == 1 and name_hi(15) == "Solo High", "rename scene 16")
+  local same = true
+  for s = 0, 7 do same = same and names_lo[s] == name_of(s) end
+  check(same, "names of scenes 1-8 untouched")
+  check(req(3, 8, "Scene 9") == 1 and name_hi(8) == "Solo High", "rename scene 9")
+
+  amp.fx[1].params[1] = 0.77
+  ctrl.params[3 + 16] = 1; step()
+  check(ctrl.params[1] == 15 and math.abs(amp.fx[1].params[1] - 0.21) < 1e-9, "footswitch 16 recalls scene 16")
+  check(ctrl.params[19] == 0 and ctrl.params[20] == 8, "button put back to 0, number of shown scenes left alone")
+  gmem[B() + 26] = 8; gmem[B() + 25] = gmem[B() + 25] + 1; step()
+  check(ctrl.params[1] == 8, "latched tap for scene 9")
+  before = #undo_stack
+  ctrl.params[20] = 16; step(2); ctrl.params[20] = 4; step(2)
+  check(ctrl.params[1] == 8 and #undo_stack == before and stored(rig, "scene15") ~= nil,
+    "changing the number of shown scenes switches and deletes nothing")
+  set_scene(15); step()
+  check(ctrl.params[1] == 15 and stored(rig, "active") == "15", "scene slider reaches scene 16")
+  check(req(2, 15) == 1 and stored(rig, "scene15") == nil and gmem[M() + 17] == 0, "clear scene 16")
+end
+dialog_answer = { true, "" }
+set_scene(0); step()
+
 -- error inside a cycle: logged once, status error, loop keeps running, refresh
 -- balanced, and the recall's undo point closed with what changed before it
 delay.enabled = true -- scene 2 has the delay off: written before the failure
@@ -536,6 +593,18 @@ check(prevent == 0, "PreventUIRefresh balanced after error")
 check(deferred ~= nil, "loop still scheduled after error")
 clock = clock + 6; step(2)
 check(gmem[B() + 1] == 1, "status recovers after error window")
+
+-- stopping the engine tells the plugins at once
+step()
+check(gmem[2] > 0, "heartbeat while running")
+do
+  local hb = gmem[2]
+  local id = gmem[9]
+  gmem[9] = 12345; atexit_fn()
+  check(gmem[2] == hb, "an engine that was replaced leaves the new one's heartbeat alone")
+  gmem[9] = id; atexit_fn()
+  check(gmem[2] == 0, "heartbeat is 0 after the engine stops")
+end
 
 -- a newer engine takes over: this loop stops
 gmem[9] = 12345
