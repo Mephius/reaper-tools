@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<index version="1" name="KyleReese" commit="bc03ec3bec3f974618c1a98e8f59dea4d998dae9">
+<index version="1" name="KyleReese" commit="e984ee9d4041e514ffcbb6ee8a93fd00f1a5ff6c">
   <category name="Rig Scenes">
     <reapack name="rig_scenes_engine.lua" type="script" desc="Rig Scenes: scene switcher for multi-track rigs">
       <metadata>
@@ -8,7 +8,7 @@
 \widowctrl\hyphauto
 
 {\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel0 \b \fs36 Rig Scenes\par}
-{\pard \ql \f0 \sa180 \li0 \fi0 Switch between up to 8 scenes across a whole multi-track rig: a folder track and every track inside it. A scene stores the parameters and on/off state of every plugin in the rig, plus each track's volume and mute.\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 Switch between up to 16 scenes across a whole multi-track rig: a folder track and every track inside it. A scene stores the parameters and on/off state of every plugin in the rig, plus each track's volume and mute.\par}
 {\pard \ql \f0 \sa180 \li0 \fi0 Setup:\par}
 {\pard \ql \f0 \sa0 \li360 \fi-360 1.\tx360\tab Put the "Rig Scenes" JSFX directly in the FX chain of the rig's folder (parent) track.\par}
 {\pard \ql \f0 \sa0 \li360 \fi-360 2.\tx360\tab Run the action "rig_scenes_engine.lua". It is a background script that does the switching; run it again to stop it.\par}
@@ -31,6 +31,17 @@ Restart the engine and reopen the project after updating.]]></changelog>
         <source main="main">https://github.com/Mephius/reaper-tools/raw/bc03ec3bec3f974618c1a98e8f59dea4d998dae9/Rig%20Scenes/rig_scenes_engine.lua</source>
         <source type="effect" file="rig_scenes.jsfx">https://github.com/Mephius/reaper-tools/raw/bc03ec3bec3f974618c1a98e8f59dea4d998dae9/Rig%20Scenes/rig_scenes.jsfx</source>
       </version>
+      <version name="1.2.0" author="Max Baryshnikov" time="2026-12-29T19:57:54Z">
+        <changelog><![CDATA[Up to 16 scenes per rig. Choose how many the plugin shows (4, 8, 12 or
+16) in its header or right-click menu; hiding scenes deletes nothing.
+New parameters "Go to scene 9" to "Go to scene 16"; existing footswitch
+assignments keep working. A knob or button learned to the Scene parameter
+itself now spans 16 scenes.
+The plugin shows a red bar as soon as the engine stops.
+Restart the engine and reopen the project after updating.]]></changelog>
+        <source main="main">https://github.com/Mephius/reaper-tools/raw/e984ee9d4041e514ffcbb6ee8a93fd00f1a5ff6c/Rig%20Scenes/rig_scenes_engine.lua</source>
+        <source type="effect" file="rig_scenes.jsfx">https://github.com/Mephius/reaper-tools/raw/e984ee9d4041e514ffcbb6ee8a93fd00f1a5ff6c/Rig%20Scenes/rig_scenes.jsfx</source>
+      </version>
     </reapack>
   </category>
   <metadata>
@@ -46,7 +57,7 @@ REAPER
 {\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab {\field{\*\fldinst{HYPERLINK "https://github.com/Mephius/reaper-tools/tree/main/Rig%20Scenes"}}{\fldrslt{\ul
 Rig Scenes
 }}}
-: switch between up to 8 scenes across a whole multi-track rig (a folder track and every track inside it): plugin parameters, plugin on/off, track volume and mute.\sa180\par}
+: switch between up to 16 scenes across a whole multi-track rig (a folder track and every track inside it): plugin parameters, plugin on/off, track volume and mute.\sa180\par}
 {\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel1 \b \fs32 Install with ReaPack\par}
 {\pard \ql \f0 \sa180 \li360 \fi-360 1.\tx360\tab Install {\field{\*\fldinst{HYPERLINK "https://reapack.com/"}}{\fldrslt{\ul
 ReaPack
